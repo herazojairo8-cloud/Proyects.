@@ -1,0 +1,91 @@
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local eventoMejora = ReplicatedStorage:WaitForChild("ComprarMejora")
+
+-- 🟢 CATÁLOGO DE LA TIENDA
+local CATALAGO_MEJORAS = {
+	["TieneRAM"] = {
+		precio = 500,
+		nombreMostrado = "MAX RAM (4GB)"
+	},
+	["TieneCPU"] = {
+		precio = 1200,
+		nombreMostrado = "Procesador Intel i9"
+	},
+	["TieneRefrigeracion"] = {
+		precio = 2500,
+		nombreMostrado = "Refrigeración Líquida"
+	}
+}
+
+-- Tabla para evitar spam de peticiones (Debounce por jugador)
+local procesandoCompra = {}
+
+eventoMejora.OnServerEvent:Connect(function(player, nombreMejora)
+	-- Evitar peticiones simultáneas
+	if procesandoCompra[player] then return end
+
+	-- Validar si la mejora solicitada existe en el catálogo
+	local datosProducto = CATALAGO_MEJORAS[nombreMejora]
+	if not datosProducto then
+		warn("⚠️ " .. player.Name .. " intentó comprar una mejora inexistente: " .. tostring(nombreMejora))
+		return
+	end
+
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local dinero = leaderstats and leaderstats:FindFirstChild("Dinero")
+
+	-- 🛠️ OBTENER O CREAR LA CARPETA 'MEJORAS' DE FORMA SEGURA
+	local mejoras = player:FindFirstChild("Mejoras")
+	if not mejoras then
+		mejoras = Instance.new("Folder")
+		mejoras.Name = "Mejoras"
+		mejoras.Parent = player
+	end
+
+	-- 🛠️ OBTENER O CREAR EL BOOLVALUE DE LA MEJORA ESPECÍFICA
+	local objetoMejora = mejoras:FindFirstChild(nombreMejora)
+	if not objetoMejora then
+		objetoMejora = Instance.new("BoolValue")
+		objetoMejora.Name = nombreMejora
+		objetoMejora.Value = false
+		objetoMejora.Parent = mejoras
+	end
+
+	-- Validar que el dinero existe
+	if not dinero then
+		warn("❌ No se encontró 'Dinero' en leaderstats para: " .. player.Name)
+		return
+	end
+
+	-- 1. Validar si ya compró la mejora
+	if objetoMejora.Value == true then
+		eventoMejora:FireClient(player, false, nombreMejora, "Ya posees esta mejora")
+		return
+	end
+
+	-- 2. Validar si le alcanza el dinero
+	if dinero.Value < datosProducto.precio then
+		eventoMejora:FireClient(player, false, nombreMejora, "Dinero insuficiente")
+		return
+	end
+
+	-- 3. PROCESAR COMPRA
+	procesandoCompra[player] = true
+
+	-- Descuento de dinero y activación del BoolValue
+	dinero.Value = dinero.Value - datosProducto.precio
+	objetoMejora.Value = true
+
+	print("✅ Compra de " .. datosProducto.nombreMostrado .. " exitosa para " .. player.Name)
+
+	-- Confirmación al cliente: (éxito, nombreMejora, mensaje)
+	eventoMejora:FireClient(player, true, nombreMejora, "¡Comprado con éxito!")
+
+	-- Liberar bloqueo
+	procesandoCompra[player] = nil
+end)
+
+-- Limpieza de tabla si el jugador se desconecta
+game.Players.PlayerRemoving:Connect(function(player)
+	procesandoCompra[player] = nil
+end)
