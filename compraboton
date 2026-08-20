@@ -1,0 +1,140 @@
+local boton = script.Parent
+local clickDetector = boton:WaitForChild("ClickDetector")
+
+-- Buscar ComponentesTycoon y el armario Serverrack
+local carpetaComponentes = workspace:WaitForChild("ComponentesTycoon")
+local armario = carpetaComponentes:WaitForChild("Serverrack")
+
+--  LISTA DE ETAPAS DE COMPRA
+local ETAPAS = {
+	{ nombre = "Server1", precio = 10,  ganancia = 5 },
+	{ nombre = "Server2", precio = 100, ganancia = 25 },
+	{ nombre = "Server3", precio = 250, ganancia = 60 },
+	{ nombre = "Server4", precio = 500, ganancia = 120 },
+	{ nombre = "Server5", precio = 1000, ganancia = 180 },
+	{ nombre = "Server6", precio = 1500, ganancia = 200 },
+	{ nombre = "Server7", precio = 2000, ganancia = 250 },
+}
+
+local nivelActual = 1
+local procesandoCompra = false
+
+---------------------------------------------------------
+-- FUNCIONES AUXILIARES
+
+local function setVisibilidad(objeto, visible)
+	if not objeto then return end
+	local transparencia = visible and 0 or 1
+	local colision = visible
+
+	if objeto:IsA("BasePart") then
+		objeto.Transparency = transparencia
+		objeto.CanCollide = colision
+	end
+
+	for _, pieza in ipairs(objeto:GetDescendants()) do
+		if pieza:IsA("BasePart") then
+			pieza.Transparency = transparencia
+			pieza.CanCollide = colision
+		end
+	end
+end
+
+-- Revisa si un servidor ya está visible en el mapa
+local function estaVisible(objeto)
+	if not objeto then return false end
+	if objeto:IsA("BasePart") then
+		return objeto.Transparency == 0
+	end
+	local parteInterna = objeto:FindFirstChildWhichIsA("BasePart", true)
+	return parteInterna and parteInterna.Transparency == 0
+end
+
+-- 🏷️ ACTUALIZACIÓN DEL TEXTO FLOTANTE EN YENES
+local function actualizarTextoBoton()
+	local infoEtapa = ETAPAS[nivelActual]
+
+	local guiFlotante = boton:FindFirstChildWhichIsA("BillboardGui", true) or boton:FindFirstChildWhichIsA("SurfaceGui", true)
+	local label = guiFlotante and guiFlotante:FindFirstChildWhichIsA("TextLabel", true)
+
+	if label and infoEtapa then
+		-- Aquí solo le pegamos el símbolo ¥ al final del precio
+		label.Text = "Comprar " .. infoEtapa.nombre .. "\n" .. infoEtapa.precio .. "¥"
+	end
+end
+-- Sincroniza el nivel del botón con lo que ya está comprado en el rack
+local function calcularNivelInicial()
+	task.wait(1) -- Espera breve para que configbasica cargue los datos de la base de datos
+
+	for i, etapa in ipairs(ETAPAS) do
+		local miServidor = armario:FindFirstChild(etapa.nombre)
+		if miServidor and estaVisible(miServidor) then
+			nivelActual = i + 1
+		else
+			break
+		end
+	end
+
+	if nivelActual > #ETAPAS then
+		-- Si se compraron todos los servidores, oculta el botón y su texto
+		setVisibilidad(boton, false)
+		clickDetector.MaxActivationDistance = 0
+		local guiFlotante = boton:FindFirstChildWhichIsA("BillboardGui", true) or boton:FindFirstChildWhichIsA("SurfaceGui", true)
+		if guiFlotante then guiFlotante.Enabled = false end
+	else
+		actualizarTextoBoton()
+	end
+end
+
+---------------------------------------------------------
+-- EVENTO CLICK DE COMPRA
+
+clickDetector.MouseClick:Connect(function(player)
+	if procesandoCompra then return end
+	if nivelActual > #ETAPAS then return end
+
+	local etapa = ETAPAS[nivelActual]
+	local miServidor = armario:FindFirstChild(etapa.nombre)
+
+	if not miServidor then
+		warn("⚠️ No se encontró el objeto " .. tostring(etapa.nombre) .. " dentro de Serverrack")
+		return
+	end
+
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local dinero = leaderstats and leaderstats:FindFirstChild("Dinero")
+
+	if dinero and dinero.Value >= etapa.precio then
+		procesandoCompra = true
+
+		-- 1. Restar el dinero
+		dinero.Value = dinero.Value - etapa.precio
+
+		-- 2. Revelar el servidor
+		setVisibilidad(miServidor, true)
+
+		-- 3. Activar ganancia pasiva
+		local gananciaObj = miServidor:FindFirstChild("Ganancia", true)
+		if gananciaObj then
+			gananciaObj.Value = etapa.ganancia
+		end
+
+		-- 4. Avanzar nivel
+		nivelActual = nivelActual + 1
+
+		-- 5. Actualizar el texto al nuevo precio o desaparecer si ya se completó
+		if nivelActual <= #ETAPAS then
+			actualizarTextoBoton()
+		else
+			setVisibilidad(boton, false)
+			clickDetector.MaxActivationDistance = 0
+			local guiFlotante = boton:FindFirstChildWhichIsA("BillboardGui", true) or boton:FindFirstChildWhichIsA("SurfaceGui", true)
+			if guiFlotante then guiFlotante.Enabled = false end
+		end
+
+		procesandoCompra = false
+	end
+end)
+
+-- Iniciar cálculo de nivel al cargar
+task.spawn(calcularNivelInicial)
