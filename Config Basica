@@ -1,0 +1,245 @@
+local DataStoreService = game:GetService("DataStoreService")
+local miDataStore = DataStoreService:GetDataStore("Tycoon_Master_Ahorros_Vs")
+
+-- 1. EXCEPCIONES (Objetos y carpetas que NUNCA se ocultan ni se guardan como comprados)
+local EXCEPCIONES = {
+	["Button"] = true,
+	["PC"] = true,
+	["Masmejoras"] = true,
+	["Serverrack"] = true,
+	["Case"] = true,
+	["Door"] = true,
+	["Escritorio"] = true,
+	["Gabinete"] = true,
+	["Monitor"] = true,
+}
+
+-- 🟢 CATÁLOGO DE GANANCIAS PASIVAS PARA LA TIENDA
+-- (Define aquí cuánto dinero extra por segundo aporta cada mejora comprada)
+local GANANCIAS_MEJORAS = {
+	["TieneRAM"] = 5,    -- +5/seg
+	["TieneCPU"] = 25,   -- +25/seg
+	["TieneRefrigeracion"] = 100  -- +100/seg
+	
+}
+
+local function esExcepcion(objeto)
+	return EXCEPCIONES[objeto.Name] == true
+end
+
+-- Determina si un objeto (Parte o Modelo) se considera visible en el mapa
+local function esVisible(objeto)
+	if not objeto then return false end
+	if objeto:IsA("BasePart") then
+		return objeto.Transparency == 0
+	end
+	local parteInterna = objeto:FindFirstChildWhichIsA("BasePart", true)
+	return parteInterna and parteInterna.Transparency == 0
+end
+
+-- Cambia visibilidad, colisiones y activa/desactiva la ganancia
+local function setEstadoObjeto(objeto, activo)
+	if not objeto then return end
+	local transparencia = activo and 0 or 1
+	local colision = activo
+
+	if objeto:IsA("BasePart") then
+		objeto.Transparency = transparencia
+		objeto.CanCollide = colision
+	end
+
+	for _, pieza in ipairs(objeto:GetDescendants()) do
+		if pieza:IsA("BasePart") then
+			pieza.Transparency = transparencia
+			pieza.CanCollide = colision
+		end
+	end
+
+	-- Asignación de ganancias físicas si el objeto pasa a estar activo
+	local ganancia = objeto:FindFirstChild("Ganancia", true)
+	if ganancia then
+		if activo then
+			if ganancia.Value == 0 then
+				if objeto.Name == "Servidor2" then
+					ganancia.Value = 25
+				else
+					ganancia.Value = 5
+				end
+			end
+		else
+			ganancia.Value = 0
+		end
+	end
+end
+
+--------------------------------------------------------------------------------
+
+game.Players.PlayerAdded:Connect(function(player)
+	-- 1. CREACIÓN DE ESTADÍSTICAS BÁSICAS
+	local leaderstats = Instance.new("Folder")
+	leaderstats.Name = "leaderstats"
+	leaderstats.Parent = player
+
+	local dinero = Instance.new("IntValue")
+	dinero.Name = "Dinero"
+	dinero.Value = 10000
+	dinero.Parent = leaderstats
+
+	local clickPower = Instance.new("IntValue")
+	clickPower.Name = "ClickPower"
+	clickPower.Value = 1
+	clickPower.Parent = leaderstats
+
+	-- 🟢 CARPETA DE MEJORAS (Creamos las mejoras declaradas en el catálogo)
+	local mejoras = Instance.new("Folder")
+	mejoras.Name = "Mejoras"
+	mejoras.Parent = player
+
+	for nombreMejora, _ in pairs(GANANCIAS_MEJORAS) do
+		local boolVal = Instance.new("BoolValue")
+		boolVal.Name = nombreMejora
+		boolVal.Value = false
+		boolVal.Parent = mejoras
+	end
+
+	-- 2. CARGA DE DATOS DESDE LA NUBE
+	local claveJugador = "Player_" .. player.UserId
+	local progresoConstruccion = {}
+
+	local exito, datosGuardados = pcall(function()
+		return miDataStore:GetAsync(claveJugador)
+	end)
+
+	if exito and datosGuardados then
+		dinero.Value = datosGuardados.Dinero or 10000
+		clickPower.Value = datosGuardados.ClickPower or 1
+		progresoConstruccion = datosGuardados.Construccion or {}
+
+		-- 🟢 Carga dinámica de TODAS las mejoras compradas
+		local mejorasGuardadas = datosGuardados.Mejoras or {}
+		for _, objetoMejora in ipairs(mejoras:GetChildren()) do
+			if mejorasGuardadas[objetoMejora.Name] ~= nil then
+				objetoMejora.Value = mejorasGuardadas[objetoMejora.Name]
+			end
+		end
+
+		print("¡Datos cargados correctamente para " .. player.Name .. "!")
+	else
+		print("Usuario nuevo o error de carga. Iniciando tycoon limpio.")
+	end
+
+	-- 3. RECONSTRUCCIÓN DEL MAPA DIRECTO EN WORKSPACE
+	local carpetaComponentes = workspace:WaitForChild("ComponentesTycoon", 10)
+
+	if carpetaComponentes then
+		for _, objeto in ipairs(carpetaComponentes:GetDescendants()) do
+			if not esExcepcion(objeto) then
+				local esModelo = objeto:IsA("Model")
+				local esParteSueltas = objeto:IsA("BasePart") and not objeto.Parent:IsA("Model")
+
+				if esModelo or esParteSueltas then
+					local estaComprado = (progresoConstruccion[objeto.Name] == true)
+					setEstadoObjeto(objeto, estaComprado)
+				end
+			end
+		end
+	else
+		warn("⚠️ No se encontró la carpeta ComponentesTycoon en Workspace.")
+	end
+
+	-- 4. RELOJ GLOBAL PASIVO DE GANANCIAS
+	task.spawn(function()
+		while player:IsDescendantOf(game.Players) do
+			task.wait(1)
+			local totalGananciaSegunda = 0
+
+			-- A) Sumar ganancia de objetos físicos en el mapa
+			if carpetaComponentes then
+				for _, objeto in ipairs(carpetaComponentes:GetDescendants()) do
+					if not esExcepcion(objeto) then
+						if esVisible(objeto) then
+							local ganancia = objeto:FindFirstChild("Ganancia", true)
+							if ganancia and ganancia.Value > 0 then
+								totalGananciaSegunda = totalGananciaSegunda + ganancia.Value
+							end
+						end
+					end
+				end
+			end
+
+			-- B) 🟢 Sumar ganancia dinámica de MEJORAS de la Tienda
+			for nombreMejora, gananciaValor in pairs(GANANCIAS_MEJORAS) do
+				local mejoraObj = mejoras:FindFirstChild(nombreMejora)
+				if mejoraObj and mejoraObj.Value == true then
+					totalGananciaSegunda = totalGananciaSegunda + gananciaValor
+				end
+			end
+
+			-- C) Aplicar pago por segundo
+			if totalGananciaSegunda > 0 then
+				dinero.Value = dinero.Value + totalGananciaSegunda
+			end
+		end
+	end)
+end)
+
+--------------------------------------------------------------------------------
+
+-- 5. FUNCIÓN DE GUARDADO DINÁMICA
+local function guardarDatos(player)
+	local claveJugador = "Player_" .. player.UserId
+	local listaConstruccion = {}
+
+	-- Guardar construcciones de Workspace
+	local carpetaComponentes = workspace:FindFirstChild("ComponentesTycoon")
+	if carpetaComponentes then
+		for _, objeto in ipairs(carpetaComponentes:GetDescendants()) do
+			if not esExcepcion(objeto) then
+				local esModelo = objeto:IsA("Model")
+				local esParteSueltas = objeto:IsA("BasePart") and not objeto.Parent:IsA("Model")
+
+				if esModelo or esParteSueltas then
+					listaConstruccion[objeto.Name] = esVisible(objeto)
+				end
+			end
+		end
+	end
+
+	-- 🟢 Guardar dinámicamente toda la carpeta Mejoras
+	local listaMejoras = {}
+	local mejorasFolder = player:FindFirstChild("Mejoras")
+	if mejorasFolder then
+		for _, mejora in ipairs(mejorasFolder:GetChildren()) do
+			listaMejoras[mejora.Name] = mejora.Value
+		end
+	end
+
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local dineroVal = leaderstats and leaderstats:FindFirstChild("Dinero") and leaderstats.Dinero.Value or 0
+	local clickVal = leaderstats and leaderstats:FindFirstChild("ClickPower") and leaderstats.ClickPower.Value or 1
+
+	local datosAGuardar = {
+		Dinero = dineroVal,
+		ClickPower = clickVal,
+		Construccion = listaConstruccion,
+		Mejoras = listaMejoras -- 👈 Se guarda el diccionario completo de mejoras
+	}
+
+	local exito, errorMsg = pcall(function()
+		miDataStore:SetAsync(claveJugador, datosAGuardar)
+	end)
+
+	if exito then
+		print("¡Tycoon de " .. player.Name .. " guardado correctamente!")
+	else
+		warn("Error al guardar Tycoon: " .. tostring(errorMsg))
+	end
+end
+
+game.Players.PlayerRemoving:Connect(guardarDatos)
+
+game:BindToClose(function()
+	for _, player in ipairs(game.Players:GetPlayers()) do
+		guardarDatos(player)
+	end
+end)
